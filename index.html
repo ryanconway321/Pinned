@@ -70,7 +70,7 @@
   }
 
   .note-card{
-    position:absolute; width:200px; border-radius:6px; padding:30px 16px 44px;
+    position:absolute; width:200px; border-radius:6px; padding:30px 16px 78px;
     min-height:170px; box-shadow:var(--shadow);
     display:flex; flex-direction:column;
     cursor:grab; touch-action:none; user-select:none;
@@ -122,7 +122,7 @@
 
   .note-footer{
     position:absolute; left:14px; right:14px; bottom:12px;
-    display:flex; align-items:center; justify-content:space-between;
+    display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;
   }
   .color-dots{ display:flex; gap:6px; }
   .color-dot{
@@ -275,6 +275,14 @@
     box-shadow:0 14px 30px -10px rgba(0,0,0,.4); margin:0;
   }
   .k-cards.drop-target{ background:var(--accent-soft); border-radius:8px; }
+  .transfer-btn{ font:600 11px "Work Sans", sans-serif; border:1px solid var(--line-strong); border-radius:6px; padding:5px 7px; cursor:pointer; background:var(--surface); color:var(--ink); }
+  .note-transfer{ width:100%; }
+  .k-card-footer{ flex-wrap:wrap; gap:8px; }
+  .move-dialog{ background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:12px; padding:24px; width:min(360px, calc(100% - 32px)); }
+  .move-dialog::backdrop{ background:rgba(0,0,0,.35); }
+  .move-dialog h2{ margin-top:0; font-size:18px; }
+  .move-dialog select{ width:100%; margin:10px 0 20px; padding:8px; font:inherit; background:var(--surface); color:var(--ink); }
+  .move-dialog .actions{ display:flex; justify-content:flex-end; gap:10px; }
 </style>
 </head>
 <body>
@@ -314,6 +322,17 @@
   <button type="button" class="toast-action" id="toastAction" hidden></button>
 </div>
 
+<dialog class="move-dialog" id="moveDialog" aria-labelledby="moveTitle">
+  <form method="dialog" id="moveForm">
+    <h2 id="moveTitle">Move note to board</h2>
+    <label for="moveColumn">Choose a list</label>
+    <select id="moveColumn" name="column"></select>
+    <div class="actions">
+      <button class="transfer-btn" value="cancel">Cancel</button>
+      <button class="transfer-btn" value="move">Move to board</button>
+    </div>
+  </form>
+</dialog>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-database-compat.js"></script>
 <script>
@@ -409,7 +428,7 @@
         notes = old ? JSON.parse(old) : null;
       }catch(e){}
     }
-    if (!notes || !notes.length){
+    if (!Array.isArray(notes)){
       notes = defaultNotes();
     }
     ensurePositions();
@@ -678,7 +697,7 @@
     var startX = 0, startY = 0, origX = 0, origY = 0;
 
     card.addEventListener('pointerdown', function(e){
-      if (e.target.closest && e.target.closest('textarea, input, .color-dot, .icon-btn, .check-del, .check-add')) return;
+      if (e.target.closest && e.target.closest('button, textarea, input, .color-dot, .icon-btn, .check-del, .check-add')) return;
       dragging = true; moved = false; pointerId = e.pointerId;
       try{ card.setPointerCapture(pointerId); }catch(err){}
       startX = e.clientX; startY = e.clientY;
@@ -764,6 +783,7 @@
               '<button type="button" class="icon-btn float-btn" aria-label="Float this note" title="Float">' + floatIcon() + '</button>' +
               '<button type="button" class="icon-btn remove-btn" aria-label="Delete note" title="Delete">' + trashIcon() + '</button>' +
             '</div>' +
+            '<button type="button" class="transfer-btn note-transfer">Move to board</button>' +
           '</div>' +
         '</div>'
       );
@@ -810,6 +830,7 @@
         textarea.addEventListener('pointerdown', function(e){ e.stopPropagation(); });
       }
 
+      card.querySelector('.note-transfer').addEventListener('click', function(){ chooseNoteDestination(id); });
       card.querySelector('.checklist-btn').addEventListener('click', function(){ toggleChecklist(id); });
       Array.prototype.forEach.call(card.querySelectorAll('.color-dot'), function(dot){
         dot.addEventListener('click', function(){ updateNoteColor(id, dot.getAttribute('data-color')); });
@@ -888,7 +909,7 @@
       var raw = localStorage.getItem(KANBAN_KEY);
       kanban = raw ? JSON.parse(raw) : null;
     }catch(e){ kanban = null; }
-    if (!kanban || !kanban.columns || !kanban.columns.length){
+    if (!kanban || !Array.isArray(kanban.columns)){
       kanban = defaultKanban();
     }
   }
@@ -969,6 +990,87 @@
     });
   }
 
+  var pendingMoveNote = null;
+  var moveDialog = document.getElementById('moveDialog');
+  var moveColumn = document.getElementById('moveColumn');
+  function chooseNoteDestination(id){
+    pendingMoveNote = id;
+    moveColumn.innerHTML = kanban.columns.length ? kanban.columns.map(function(col){
+      return '<option value="' + escapeHtml(col.id) + '">' + escapeHtml(col.title || 'Untitled list') + '</option>';
+    }).join('') : '<option value="">Create a To Do list</option>';
+    moveDialog.returnValue = 'cancel';
+    moveDialog.showModal();
+  }
+  moveDialog.addEventListener('close', function(){
+    if (moveDialog.returnValue === 'move' && pendingMoveNote){
+      moveNoteToCard(pendingMoveNote, moveColumn.value);
+    }
+    pendingMoveNote = null;
+  });
+  function finishTransfer(view){
+    save();
+    saveKanban();
+    setView(view);
+    render();
+    renderKanban();
+  }
+  function moveNoteToCard(id, colId){
+    var index = notes.findIndex(function(n){ return n.id === id; });
+    if (index < 0) return;
+    var col = findColumn(colId);
+    if (!col && kanban.columns.length){ showToast('That list no longer exists. Please choose another.'); return; }
+    var created = !col;
+    if (!col){ col = { id: genId(), title: 'To Do', cards: [] }; kanban.columns.push(col); }
+    var note = notes[index];
+    var text = note.checklist ? (note.items || []).map(function(item){
+      return (item.done ? '[x] ' : '[ ] ') + item.text;
+    }).join('\n') : note.text;
+    var card = { id: genId(), text: text, color: note.color };
+    if (note.dueAt) card.dueAt = note.dueAt;
+    col.cards.push(card);
+    notes.splice(index, 1);
+    if (pipWindows[id]){ try{ pipWindows[id].close(); }catch(e){} delete pipWindows[id]; }
+    finishTransfer('board');
+    var targetColId = col.id;
+    showToast('Moved to ' + (col.title || 'Untitled list') + '.', 'Undo', function(){
+      var loc = findCardLocation(card.id);
+      if (!loc){ showToast('The moved card is no longer available.'); return; }
+      loc.col.cards.splice(loc.index, 1);
+      scheduleReminder(card.id);
+      if (created && !loc.col.cards.length) kanban.columns = kanban.columns.filter(function(c){ return c.id !== targetColId; });
+      notes.splice(Math.min(index, notes.length), 0, note);
+      finishTransfer('notes');
+    });
+    var el = kanbanBoard.querySelector('[data-card-id="' + card.id + '"] .k-card-text');
+    if (el){ el.focus(); el.scrollIntoView({ block:'nearest', inline:'nearest' }); }
+  }
+  function moveCardToNote(id){
+    var loc = findCardLocation(id);
+    if (!loc) return;
+    var card = loc.col.cards[loc.index];
+    var colId = loc.col.id, index = loc.index;
+    var pos = nextCascadePos();
+    var note = { id: genId(), text: card.text, color: card.color, x: Math.min(pos.x, Math.max(0, board.clientWidth - 200)), y: pos.y, z: ++zCounter, rot:0, updatedAt:Date.now() };
+    // Keep the due date for a later move back; sticky notes do not run reminders.
+    if (card.dueAt) note.dueAt = card.dueAt;
+    loc.col.cards.splice(index, 1);
+    scheduleReminder(id);
+    notes.push(note);
+    finishTransfer('notes');
+    showToast(card.dueAt ? 'Moved to notes. Reminder paused until moved back to board.' : 'Turned into a sticky note.', 'Undo', function(){
+      var noteIndex = notes.findIndex(function(n){ return n.id === note.id; });
+      if (noteIndex < 0){ showToast('The moved note is no longer available.'); return; }
+      var col = findColumn(colId);
+      if (!col){ showToast('The original list no longer exists.'); return; }
+      if (pipWindows[note.id]){ try{ pipWindows[note.id].close(); }catch(e){} delete pipWindows[note.id]; }
+      notes.splice(noteIndex, 1);
+      col.cards.splice(Math.min(index, col.cards.length), 0, card);
+      finishTransfer('board');
+    });
+    var el = board.querySelector('[data-id="' + note.id + '"] .note-text');
+    if (el){ el.focus(); el.scrollIntoView({ block:'nearest' }); }
+  }
+
   function renderCard(c){
     var dueHtml;
     if (openingReminderFor === c.id){
@@ -997,6 +1099,7 @@
               return '<button type="button" class="color-dot' + (cc.key === c.color ? ' active' : '') + '" style="background:' + cc.hex + ';" data-color="' + cc.key + '" aria-label="' + cc.key + '"></button>';
             }).join('') +
           '</div>' +
+          '<button type="button" class="transfer-btn card-transfer">Turn into sticky note</button>' +
           '<button type="button" class="icon-btn k-card-del" aria-label="Delete card" title="Delete card">' + trashIcon() + '</button>' +
         '</div>' +
       '</div>';
@@ -1056,6 +1159,7 @@
         if (c){ c.color = dot.getAttribute('data-color'); saveKanban(); renderKanban(); }
       });
     });
+    card.querySelector('.card-transfer').addEventListener('click', function(){ moveCardToNote(id); });
     card.querySelector('.k-card-del').addEventListener('click', function(){ deleteCard(id); });
 
     var addBtn = card.querySelector('.k-reminder-add');
@@ -1155,7 +1259,7 @@
     var startX = 0, startY = 0;
 
     card.addEventListener('pointerdown', function(e){
-      if (e.target.closest && e.target.closest('textarea, .color-dot, .icon-btn, .k-due-badge, .k-due-clear, .k-reminder-add, .k-due-input')) return;
+      if (e.target.closest && e.target.closest('button, textarea, .color-dot, .icon-btn, .k-due-badge, .k-due-clear, .k-reminder-add, .k-due-input')) return;
       pointerId = e.pointerId; dragging = true; moved = false;
       startX = e.clientX; startY = e.clientY;
       try{ card.setPointerCapture(pointerId); }catch(err){}
