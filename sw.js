@@ -1,4 +1,4 @@
-const CACHE = 'pinned-v3';
+const CACHE = 'pinned-v4';
 const ASSETS = [
   './',
   './index.html',
